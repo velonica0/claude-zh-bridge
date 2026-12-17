@@ -251,8 +251,8 @@ async function mapLimit(items, limit, fn) {
 function outputLooksRight(text, to) {
   if (to === 'zh-CN') return CJK_RE.test(text)
   if (!/[A-Za-z]{2,}/.test(text)) return false
-  const cjk = (text.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g) || []).length
-  return cjk <= Math.max(2, Math.floor(text.length * 0.15))
+  // English output must contain no CJK at all: never risk sending Chinese on.
+  return !/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(text)
 }
 
 async function geminiKey($) {

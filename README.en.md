@@ -88,6 +88,8 @@ the mod loads and are gitignored.
   translate.
 - If the input prompt cannot be translated, it is dropped (not sent) so Chinese
   never reaches the model; a dim `zh-bridge:` line reports the failure.
+- English output must contain no CJK characters at all; otherwise the prompt is
+  not sent.
 - Translations are persisted in the plugin's `$.store`, keyed by session, so
   placed rows survive `/reload-plugins`. After compaction or `--resume` they
   are re-placed (the 20 most recent rows).
