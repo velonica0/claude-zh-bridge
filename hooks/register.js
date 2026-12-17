@@ -27,6 +27,12 @@ const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models
 const GEMINI_MODEL_DEFAULT = 'gemini-flash-lite-latest'
 const MAX_ANSWER_CHARS = 20000
 const HEADER = '\u2500\u2500 \u4e2d\u6587\u7ffb\u8bd1 \u2500\u2500\n\n'
+const PENDING = HEADER + '\u7ffb\u8bd1\u4e2d\u2026'
+
+function failureBody(err) {
+  const reason = String(err && err.message ? err.message : err).replace(/\s+/g, ' ').slice(0, 120)
+  return HEADER + '翻译失败：' + reason
+}
 
 const zhRows = new Map() // rowId -> { source, body }
 const msgTexts = new Map() // message_id -> accumulated assistant text
@@ -299,12 +305,12 @@ async function geminiChunk($, key, model, q, from, to) {
   let curlError = ''
   try {
     const r = await $.process.run([
-      'curl', '-sS', '-m', '60', '-X', 'POST',
+      'curl', '-sS', '-m', '20', '-X', 'POST',
       '-H', 'Content-Type: application/json',
       '-H', 'x-goog-api-key: ' + key,
       '--data-binary', body,
       url,
-    ], { timeoutMs: 70000 })
+    ], { timeoutMs: 25000 })
     if (r.exitCode === 0 && r.stdout && r.stdout.trim()) raw = r.stdout
     else curlError = (r.stderr || '').trim() || ('curl exit ' + r.exitCode)
   } catch (err) {
@@ -316,7 +322,7 @@ async function geminiChunk($, key, model, q, from, to) {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body,
-        timeoutMs: 60000,
+        timeoutMs: 20000,
       })
       if (!res.ok) throw new Error('HTTP ' + res.status)
       raw = res.text
@@ -569,7 +575,7 @@ export function register(on) {
       const key = acc.trim()
       if (turnOwned.has(key)) return
       const rowId = 'zh-' + mid
-      const ok = await placeRow($, rowId, key, HEADER + '\u2026')
+      const ok = await placeRow($, rowId, key, PENDING)
       if (!ok) return
       try {
         const chinese = await translate($, acc, 'en', 'zh-CN')
@@ -578,7 +584,7 @@ export function register(on) {
         await saveRow($, rowId, { source: key, body: HEADER + chinese })
         try { $.ui.invalidate('ui.render') } catch {}
       } catch (err) {
-        zhRows.delete(rowId)
+        zhRows.set(rowId, { source: key, body: failureBody(err) })
         try { $.ui.invalidate('ui.render') } catch {}
         $.ui.log('message translation skipped (' +
           (err && err.message ? err.message : String(err)) + ')')
@@ -610,7 +616,7 @@ export function register(on) {
         : ''
       const rowId = 'zh-' + e.turnId
 
-      const ok = await placeRow($, rowId, key, HEADER + '\u2026')
+      const ok = await placeRow($, rowId, key, PENDING)
       if (ok) {
         try {
           const chinese = await translate($, source, 'en', 'zh-CN')
@@ -619,7 +625,7 @@ export function register(on) {
           try { $.ui.invalidate('ui.render') } catch {}
           return result
         } catch (err) {
-          zhRows.delete(rowId)
+          zhRows.set(rowId, { source: key, body: failureBody(err) })
           turnOwned.delete(key)
           try { $.ui.invalidate('ui.render') } catch {}
           $.ui.log('Chinese translation skipped (' +
