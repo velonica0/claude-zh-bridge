@@ -34,6 +34,7 @@ const msgChains = new Map() // message_id -> serialization promise
 const doneByDisplay = new Set() // message texts MessageDisplay already translated
 const turnOwned = new Set() // final-answer texts turn.complete is translating
 let geminiLogged = false
+let fallbackLogged = false
 
 /* ---------------------------- translation ---------------------------- */
 
@@ -325,7 +326,13 @@ async function translate($, text, from, to) {
     const viaGemini = await translateWithGemini($, text, from, to)
     if (viaGemini) return viaGemini
   } catch (err) {
-    // Fall through to Google Translate.
+    if (!fallbackLogged) {
+      fallbackLogged = true
+      try {
+        $.ui.log('Gemini translation failed (' +
+          (err && err.message ? err.message : String(err)) + '); using Google Translate')
+      } catch {}
+    }
   }
   const { text: body, marks } = protect(text)
   const chunks = chunkText(body, MAX_CHUNK)
