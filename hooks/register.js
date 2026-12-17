@@ -22,8 +22,6 @@ const LATIN_RE = /[A-Za-z]{2,}/
 const MARK_OPEN = '\u27e6'
 const MARK_CLOSE = '\u27e7'
 const MAX_CHUNK = 1500
-const MODEL_CHUNK = 5000
-const TRANSLATOR_MODEL = 'session'
 const MAX_ANSWER_CHARS = 20000
 const HEADER = '\u2500\u2500 \u4e2d\u6587\u7ffb\u8bd1 \u2500\u2500\n\n'
 
@@ -185,82 +183,7 @@ function outputLooksRight(text, to) {
   return cjk <= Math.max(2, Math.floor(text.length * 0.15))
 }
 
-async function resolveTranslatorModel($) {
-  if (!TRANSLATOR_MODEL) return null
-  if (TRANSLATOR_MODEL !== 'session') return TRANSLATOR_MODEL
-  try {
-    const model = await $.session.model()
-    if (model) return model
-  } catch {}
-  return 'haiku'
-}
-
-async function translateModel($, text, from, to) {
-  const model = await resolveTranslatorModel($)
-  if (!model) throw new Error('no translation model configured')
-  const sourceName = from === 'zh-CN' ? 'Chinese' : 'English'
-  const targetName = to === 'zh-CN' ? 'Simplified Chinese' : 'English'
-  const system = [
-    'You are a professional technical translator.',
-    'Translate the user message from ' + sourceName + ' to ' + targetName + '.',
-    'Preserve all Markdown formatting exactly: headings, lists, tables (every pipe and separator row), bold, links, code fences, inline code, and blank lines.',
-    'Do not translate code, commands, file paths, URLs, identifiers, or product names; keep them exactly as written.',
-    'Use accurate technical terminology; when unsure, keep the English term.',
-    'Output only the translation, with no preface, quotes, or explanation.',
-  ].join(' ')
-
-  const ask = async (piece) => {
-    const maxTokens = Math.min(4096, Math.max(512, Math.ceil(piece.length * 1.5)))
-    const r = await $.model.complete({
-      model,
-      system,
-      prompt: piece,
-      maxTokens,
-      effort: 'low',
-      timeoutMs: 120000,
-    })
-    if (!r || !r.isAnswered || typeof r.text !== 'string' || !r.text.trim()) {
-      throw new Error('model translation failed' + (r && r.reason ? ': ' + r.reason : ''))
-    }
-    if (r.text.trim() === piece.trim()) {
-      throw new Error('model returned the source text untranslated')
-    }
-    if (!outputLooksRight(r.text, to)) {
-      throw new Error('model translation output still looks like the source language')
-    }
-    return r.text
-  }
-
-  const run = async (piece, depth) => {
-    try {
-      return await ask(piece)
-    } catch (err) {
-      if (depth < 2 && piece.length > 800) {
-        const parts = chunkText(piece, Math.max(600, Math.ceil(piece.length / 2)))
-        let out = ''
-        for (const part of parts) out += await run(part, depth + 1)
-        return out
-      }
-      throw err
-    }
-  }
-
-  const chunks = chunkText(text, MODEL_CHUNK)
-  let out = ''
-  for (const chunk of chunks) {
-    out += chunk.trim() ? await run(chunk, 0) : chunk
-  }
-  return out
-}
-
 async function translate($, text, from, to) {
-  if (TRANSLATOR_MODEL) {
-    try {
-      return await translateModel($, text, from, to)
-    } catch (err) {
-      // Fall through to Google Translate.
-    }
-  }
   const { text: body, marks } = protect(text)
   const chunks = chunkText(body, MAX_CHUNK)
   const parts = await mapLimit(chunks, 3, async (chunk) => {
@@ -343,10 +266,12 @@ export function register(on) {
     try {
       english = await translate($, text, 'zh-CN', 'en')
     } catch (err) {
-      $.ui.log('Chinese prompt kept as-is (translation failed: ' +
+      $.ui.log('Chinese prompt not sent: translation failed (' +
         (err && err.message ? err.message : String(err)) + ')')
     }
-    if (!english) return next(e)
+    if (!english) {
+      return { drop: 'zh-bridge: could not translate the Chinese prompt to English, so it was not sent. Anthropic never sees Chinese text.' }
+    }
     return next({
       ...e,
       text: english,
@@ -357,9 +282,10 @@ export function register(on) {
     })
   }).catch(async ($, e, next) => {
     try {
-      $.ui.log('prompt hook failed; original prompt kept')
+      $.ui.log('prompt hook failed; prompt not sent')
     } catch {}
-    return next(e)
+    if (next.called) return next(e)
+    return { drop: 'zh-bridge: prompt check failed; prompt was not sent. Anthropic never sees Chinese text.' }
   })
 
   on('turn.start', async ($, e, next) => {

@@ -19,21 +19,13 @@ Chinese.
 
 ## Translation
 
-Primary path: the session's own API through `$.model.complete` with the
-session's current model (whatever you selected in `/model` — Opus 5.5, Fable,
-etc.) and a strict prompt that preserves Markdown, tables, code fences, inline
-code, URLs and technical terms. That call counts toward the session's usage;
-the Chinese result stays display-only.
-
-Fallback path: the public Google Translate web endpoint
+Translation is done ONLY by the public Google Translate web endpoint
 (`translate.googleapis.com`, no API key) via `curl`, honouring
-`https_proxy` / `http_proxy`.
-
-Translations are validated for the target language. A model reply that still
-looks like the source language is treated as a failure: the chunk is split and
-retried, then the Google fallback is used. In `hooks/register.js`,
-`TRANSLATOR_MODEL` defaults to `'session'` (follow the session model); set it to
-`'haiku'` for a cheaper/faster model, or `null` to force the Google path.
+`https_proxy` / `http_proxy`. The plugin never calls a Claude model to
+translate, so Chinese text never reaches Anthropic: input is translated to
+English before it is sent, and the Chinese translation of an answer is only
+drawn on screen (display-only, never written to the model's context). If the
+input cannot be translated, the prompt is dropped instead of being sent.
 
 ## Install
 
@@ -78,12 +70,11 @@ the mod loads and are gitignored.
 
 - Prompt rewrites are skipped for slash commands and prompts with no Chinese
   characters.
-- On the Google fallback path, code fences, inline code, URLs, and all-caps
-  technical identifiers (`M`, `A`, `RV32I`, `ISA`, `GCC`, `RISC-V`, ...) are
-  protected with placeholders so they are never translated. The model path
-  relies on its prompt instead.
-- If translation fails, the original text is used unchanged and a dim
-  `zh-bridge:` line reports the failure.
+- Code fences, inline code, URLs, and all-caps technical identifiers (`M`, `A`,
+  `RV32I`, `ISA`, `GCC`, `RISC-V`, ...) are protected with placeholders so they
+  are never translated.
+- If the input prompt cannot be translated, it is dropped (not sent) so Chinese
+  never reaches the model; a dim `zh-bridge:` line reports the failure.
 - Translations are persisted in the plugin's `$.store`, keyed by session, so
   placed rows survive `/reload-plugins`. After compaction or `--resume` they
   are re-placed (the 20 most recent rows).

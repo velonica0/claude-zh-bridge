@@ -10,11 +10,7 @@
 
 ## 翻译方式
 
-主路径：通过 `$.model.complete` 调用当前会话正在使用的模型（即你在 `/model` 里选择的，例如 Opus 5.5、Fable 等），配合严格提示词保留 Markdown、表格、代码围栏、行内代码、URL 和技术术语。该调用计入会话用量；中文结果仅用于显示。
-
-回退路径：公共 Google Translate 网页接口（`translate.googleapis.com`，无需 API key），通过 `curl` 访问，遵循 `https_proxy` / `http_proxy`。
-
-翻译结果会校验目标语言。如果模型返回的内容仍像源语言，就视为失败：拆分块重试，然后使用 Google 回退。`hooks/register.js` 中的 `TRANSLATOR_MODEL` 默认是 `'session'`（跟随当前会话模型）；设为 `'haiku'` 可改用更便宜的 Haiku；设为 `null` 则强制只使用 Google。
+翻译只由公共 Google Translate 网页接口完成（`translate.googleapis.com`，无需 API key），通过 `curl` 访问，遵循 `https_proxy` / `http_proxy`。插件不会调用任何 Claude 模型来翻译，所以中文永远不会到达 Anthropic：输入在发送前先翻译成英文；回答的中文译文只绘制在屏幕上（仅用于显示，不会写入模型上下文）。如果输入无法翻译，prompt 会被丢弃而不是发送。
 
 ## 安装
 
@@ -55,8 +51,8 @@ hooks/register.js            mod 实现：prompt.submit、MessageDisplay、turn.
 ## 说明
 
 - 斜杠命令和不含中文字符的提示不会改写。
-- 在 Google 回退路径中，代码围栏、行内代码、URL 和全大写技术标识符（`M`、`A`、`RV32I`、`ISA`、`GCC`、`RISC-V` 等）会用占位符保护，不会被翻译。模型路径依赖提示词本身。
-- 翻译失败时保留原文，并显示一行 `zh-bridge:` 提示。
+- 代码围栏、行内代码、URL 和全大写技术标识符（`M`、`A`、`RV32I`、`ISA`、`GCC`、`RISC-V` 等）会用占位符保护，不会被翻译。
+- 如果输入提示无法翻译，它会被丢弃（不发送），保证中文不会到达模型；同时显示一行 `zh-bridge:` 提示。
 - 翻译结果按会话持久化在插件的 `$.store` 中，所以 placed rows 在 `/reload-plugins` 后仍存在。压缩或 `--resume` 后会重新放置（最近 20 条）。
 - 中文译文行只在交互式终端显示。在 `claude -p` 中模型仍收到英文提示，但不会绘制译文行。
 - 用 `ctrl+o` 打开详细视图可查看带英文原文的 transcript。
