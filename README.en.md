@@ -80,7 +80,9 @@ the mod loads and are gitignored.
   characters.
 - Code fences, inline code, URLs, and all-caps technical identifiers (`M`, `A`,
   `RV32I`, `ISA`, `GCC`, `RISC-V`, ...) are protected with placeholders so they
-  are never translated.
+  are never translated. Single capital letters are protected only in table
+  cells and comma/slash lists, so ordinary words like `I` and `A` still
+  translate.
 - If the input prompt cannot be translated, it is dropped (not sent) so Chinese
   never reaches the model; a dim `zh-bridge:` line reports the failure.
 - Translations are persisted in the plugin's `$.store`, keyed by session, so

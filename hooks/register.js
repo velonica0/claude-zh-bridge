@@ -108,8 +108,12 @@ function protect(text) {
   out = out.replace(/`[^`\n]+`/g, put)
   // URLs.
   out = out.replace(/https?:\/\/[^\s<>()"']+/g, put)
-  // Technical acronyms and identifiers (M, A, RV32I, ISA, GCC, RISC-V...).
-  out = out.replace(/\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/g, put)
+  // Multi-letter acronyms and identifiers (RV32I, ISA, GCC, RISC-V, AGP...).
+  out = out.replace(/\b[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)*\b/g, put)
+  // Single capital letters only in table cells or comma/slash lists, so
+  // English articles and pronouns such as "I" and "A" still translate.
+  out = out.replace(/\|\s*([A-Z])\s*(?=\|)/g, (m, letter) => m.replace(letter, put(letter)))
+  out = out.replace(/\b[A-Z](?:[、,/]\s*[A-Z])+\b/g, put)
   return { text: out, marks }
 }
 
@@ -262,7 +266,9 @@ async function geminiChunk($, key, model, q, from, to) {
   }
   const data = JSON.parse(raw)
   if (data.error) {
-    throw new Error('gemini error: ' + (data.error.message || data.error.status || 'unknown'))
+    const err = new Error('gemini error: ' + (data.error.message || data.error.status || 'unknown'))
+    err.code = data.error.code
+    throw err
   }
   const cand = data.candidates && data.candidates[0]
   const parts = (cand && cand.content && cand.content.parts) || []
@@ -280,6 +286,24 @@ async function geminiChunk($, key, model, q, from, to) {
   return out
 }
 
+async function geminiChunkRetry($, key, model, q, from, to) {
+  let lastErr
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await geminiChunk($, key, model, q, from, to)
+    } catch (err) {
+      lastErr = err
+      const rate = err && (err.code === 429 || /429|RESOURCE_EXHAUSTED|rate limit/i.test(err.message || ''))
+      if (attempt === 0 && rate) {
+        try { await $.clock.sleep(3000) } catch {}
+        continue
+      }
+      throw err
+    }
+  }
+  throw lastErr
+}
+
 async function translateWithGemini($, text, from, to) {
   const key = await geminiKey($)
   if (!key) return null
@@ -291,7 +315,7 @@ async function translateWithGemini($, text, from, to) {
       parts.push(chunk)
       continue
     }
-    parts.push(await geminiChunk($, key, model, chunk, from, to))
+    parts.push(await geminiChunkRetry($, key, model, chunk, from, to))
   }
   return parts.join('')
 }
