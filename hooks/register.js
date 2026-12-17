@@ -22,6 +22,9 @@ const LATIN_RE = /[A-Za-z]{2,}/
 const MARK_OPEN = '\u27e6'
 const MARK_CLOSE = '\u27e7'
 const MAX_CHUNK = 1500
+const GEMINI_CHUNK = 6000
+const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/'
+const GEMINI_MODEL_DEFAULT = 'gemini-flash-latest'
 const MAX_ANSWER_CHARS = 20000
 const HEADER = '\u2500\u2500 \u4e2d\u6587\u7ffb\u8bd1 \u2500\u2500\n\n'
 
@@ -183,7 +186,111 @@ function outputLooksRight(text, to) {
   return cjk <= Math.max(2, Math.floor(text.length * 0.15))
 }
 
+async function geminiKey($) {
+  try {
+    const key = await $.env.get('GEMINI_API_KEY')
+    if (key && key.trim()) return key.trim()
+  } catch {}
+  return ''
+}
+
+async function geminiModel($) {
+  try {
+    const m = await $.env.get('ZH_BRIDGE_GEMINI_MODEL')
+    if (m && m.trim()) return m.trim()
+  } catch {}
+  return GEMINI_MODEL_DEFAULT
+}
+
+async function geminiChunk($, key, model, q, from, to) {
+  const sourceName = from === 'zh-CN' ? 'Chinese' : 'English'
+  const targetName = to === 'zh-CN' ? 'Simplified Chinese' : 'English'
+  const system = [
+    'You are a professional technical translator.',
+    'Translate the user message from ' + sourceName + ' to ' + targetName + '.',
+    'Preserve all Markdown formatting exactly: headings, lists, tables (every pipe and separator row), bold, links, code fences, inline code, and blank lines.',
+    'Do not translate code, commands, file paths, URLs, identifiers, or product names; keep them exactly as written.',
+    'Use accurate technical terminology; when unsure, keep the English term.',
+    'Output only the translation, with no preface, quotes, or explanation.',
+  ].join(' ')
+  const body = JSON.stringify({
+    system_instruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text: q }] }],
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: Math.min(8192, Math.max(1024, Math.ceil(q.length * 1.5))),
+    },
+  })
+  const url = GEMINI_ENDPOINT + encodeURIComponent(model) + ':generateContent'
+  let raw = ''
+  let curlError = ''
+  try {
+    const r = await $.process.run([
+      'curl', '-sS', '-m', '60', '-X', 'POST',
+      '-H', 'Content-Type: application/json',
+      '-H', 'x-goog-api-key: ' + key,
+      '--data-binary', body,
+      url,
+    ], { timeoutMs: 70000 })
+    if (r.exitCode === 0 && r.stdout && r.stdout.trim()) raw = r.stdout
+    else curlError = (r.stderr || '').trim() || ('curl exit ' + r.exitCode)
+  } catch (err) {
+    curlError = err && err.message ? err.message : String(err)
+  }
+  if (!raw) {
+    try {
+      const res = await $.http.fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body,
+        timeoutMs: 60000,
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      raw = res.text
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err)
+      throw new Error('gemini failed (' + msg + '); curl: ' + curlError)
+    }
+  }
+  const data = JSON.parse(raw)
+  if (data.error) {
+    throw new Error('gemini error: ' + (data.error.message || data.error.status || 'unknown'))
+  }
+  const cand = data.candidates && data.candidates[0]
+  const parts = (cand && cand.content && cand.content.parts) || []
+  const out = parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('')
+  if (!out.trim()) {
+    throw new Error('gemini returned no text' + (cand && cand.finishReason ? ' (' + cand.finishReason + ')' : ''))
+  }
+  if (!outputLooksRight(out, to)) {
+    throw new Error('gemini output still looks like the source language')
+  }
+  return out
+}
+
+async function translateWithGemini($, text, from, to) {
+  const key = await geminiKey($)
+  if (!key) return null
+  const model = await geminiModel($)
+  const chunks = chunkText(text, GEMINI_CHUNK)
+  const parts = []
+  for (const chunk of chunks) {
+    if (!chunk.trim()) {
+      parts.push(chunk)
+      continue
+    }
+    parts.push(await geminiChunk($, key, model, chunk, from, to))
+  }
+  return parts.join('')
+}
+
 async function translate($, text, from, to) {
+  try {
+    const viaGemini = await translateWithGemini($, text, from, to)
+    if (viaGemini) return viaGemini
+  } catch (err) {
+    // Fall through to Google Translate.
+  }
   const { text: body, marks } = protect(text)
   const chunks = chunkText(body, MAX_CHUNK)
   const parts = await mapLimit(chunks, 3, async (chunk) => {

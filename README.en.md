@@ -19,13 +19,20 @@ Chinese.
 
 ## Translation
 
-Translation is done ONLY by the public Google Translate web endpoint
-(`translate.googleapis.com`, no API key) via `curl`, honouring
-`https_proxy` / `http_proxy`. The plugin never calls a Claude model to
-translate, so Chinese text never reaches Anthropic: input is translated to
-English before it is sent, and the Chinese translation of an answer is only
-drawn on screen (display-only, never written to the model's context). If the
-input cannot be translated, the prompt is dropped instead of being sent.
+Translation is done by Google services only, never by a Claude model, so
+Chinese text never reaches Anthropic:
+
+- Default: the public Google Translate web endpoint
+  (`translate.googleapis.com`, no API key) via `curl`, honouring
+  `https_proxy` / `http_proxy`.
+- Optional: if `GEMINI_API_KEY` is set when `claude` starts, the Gemini API is
+  used first (default model `gemini-flash-latest`, override with
+  `ZH_BRIDGE_GEMINI_MODEL`), falling back to Google Translate on failure.
+
+Input is translated to English before it is sent; the Chinese translation of an
+answer is only drawn on screen (display-only, never written to the model's
+context). If the input cannot be translated, the prompt is dropped instead of
+being sent.
 
 ## Install
 
