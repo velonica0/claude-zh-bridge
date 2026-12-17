@@ -61,6 +61,7 @@ hooks/register.js            mod 实现：prompt.submit、MessageDisplay、turn.
 - 如果输入提示无法翻译，它会被丢弃（不发送），保证中文不会到达模型；同时显示一行 `zh-bridge:` 提示。
 - 翻译结果按会话持久化在插件的 `$.store` 中，所以 placed rows 在 `/reload-plugins` 后仍存在。压缩或 `--resume` 后会重新放置（最近 20 条）。
 - 中文译文行只在交互式终端显示。在 `claude -p` 中模型仍收到英文提示，但不会绘制译文行。
+- 内置 `/btw` 侧问浮层是引擎内部的，mods 无法介入。插件注册了 `/zh-btw <问题>` 作为替代：先把问题译成英文，再用当前会话上下文提问，最后只显示中文回答（仅显示）。
 - 每轮结束时有一行暗色诊断，报告本轮用的是哪个翻译器，例如 `translation: Gemini gemini-flash-lite-latest` 或 `translation: Google Translate (<原因>)`。
 - 用 `ctrl+o` 打开详细视图可查看带英文原文的 transcript。
 
