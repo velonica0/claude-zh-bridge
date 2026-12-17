@@ -20,9 +20,10 @@ Chinese.
 ## Translation
 
 Primary path: the session's own API through `$.model.complete` with the
-`haiku` model and a strict prompt that preserves Markdown, tables, code fences,
-inline code, URLs and technical terms. That call counts toward the session's
-usage; the Chinese result stays display-only.
+session's current model (whatever you selected in `/model` — Opus 5.5, Fable,
+etc.) and a strict prompt that preserves Markdown, tables, code fences, inline
+code, URLs and technical terms. That call counts toward the session's usage;
+the Chinese result stays display-only.
 
 Fallback path: the public Google Translate web endpoint
 (`translate.googleapis.com`, no API key) via `curl`, honouring
@@ -30,8 +31,9 @@ Fallback path: the public Google Translate web endpoint
 
 Translations are validated for the target language. A model reply that still
 looks like the source language is treated as a failure: the chunk is split and
-retried, then the Google fallback is used. Set `TRANSLATOR_MODEL = null` in
-`hooks/register.js` to force the Google path.
+retried, then the Google fallback is used. In `hooks/register.js`,
+`TRANSLATOR_MODEL` defaults to `'session'` (follow the session model); set it to
+`'haiku'` for a cheaper/faster model, or `null` to force the Google path.
 
 ## Install
 

@@ -23,7 +23,7 @@ const MARK_OPEN = '\u27e6'
 const MARK_CLOSE = '\u27e7'
 const MAX_CHUNK = 1500
 const MODEL_CHUNK = 5000
-const TRANSLATOR_MODEL = 'haiku'
+const TRANSLATOR_MODEL = 'session'
 const MAX_ANSWER_CHARS = 20000
 const HEADER = '\u2500\u2500 \u4e2d\u6587\u7ffb\u8bd1 \u2500\u2500\n\n'
 
@@ -185,7 +185,19 @@ function outputLooksRight(text, to) {
   return cjk <= Math.max(2, Math.floor(text.length * 0.15))
 }
 
+async function resolveTranslatorModel($) {
+  if (!TRANSLATOR_MODEL) return null
+  if (TRANSLATOR_MODEL !== 'session') return TRANSLATOR_MODEL
+  try {
+    const model = await $.session.model()
+    if (model) return model
+  } catch {}
+  return 'haiku'
+}
+
 async function translateModel($, text, from, to) {
+  const model = await resolveTranslatorModel($)
+  if (!model) throw new Error('no translation model configured')
   const sourceName = from === 'zh-CN' ? 'Chinese' : 'English'
   const targetName = to === 'zh-CN' ? 'Simplified Chinese' : 'English'
   const system = [
@@ -200,7 +212,7 @@ async function translateModel($, text, from, to) {
   const ask = async (piece) => {
     const maxTokens = Math.min(4096, Math.max(512, Math.ceil(piece.length * 1.5)))
     const r = await $.model.complete({
-      model: TRANSLATOR_MODEL,
+      model,
       system,
       prompt: piece,
       maxTokens,

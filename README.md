@@ -10,11 +10,11 @@
 
 ## 翻译方式
 
-主路径：通过 `$.model.complete` 调用当前会话的 `haiku` 模型，配合严格提示词保留 Markdown、表格、代码围栏、行内代码、URL 和技术术语。该调用计入会话用量；中文结果仅用于显示。
+主路径：通过 `$.model.complete` 调用当前会话正在使用的模型（即你在 `/model` 里选择的，例如 Opus 5.5、Fable 等），配合严格提示词保留 Markdown、表格、代码围栏、行内代码、URL 和技术术语。该调用计入会话用量；中文结果仅用于显示。
 
 回退路径：公共 Google Translate 网页接口（`translate.googleapis.com`，无需 API key），通过 `curl` 访问，遵循 `https_proxy` / `http_proxy`。
 
-翻译结果会校验目标语言。如果模型返回的内容仍像源语言，就视为失败：拆分块重试，然后使用 Google 回退。把 `hooks/register.js` 中的 `TRANSLATOR_MODEL` 设为 `null` 可强制只使用 Google。
+翻译结果会校验目标语言。如果模型返回的内容仍像源语言，就视为失败：拆分块重试，然后使用 Google 回退。`hooks/register.js` 中的 `TRANSLATOR_MODEL` 默认是 `'session'`（跟随当前会话模型）；设为 `'haiku'` 可改用更便宜的 Haiku；设为 `null` 则强制只使用 Google。
 
 ## 安装
 
