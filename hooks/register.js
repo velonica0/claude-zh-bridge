@@ -24,7 +24,7 @@ const MARK_CLOSE = '\u27e7'
 const MAX_CHUNK = 1500
 const GEMINI_CHUNK = 6000
 const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/'
-const GEMINI_MODEL_DEFAULT = 'gemini-flash-latest'
+const GEMINI_MODEL_DEFAULT = 'gemini-flash-lite-latest'
 const MAX_ANSWER_CHARS = 20000
 const HEADER = '\u2500\u2500 \u4e2d\u6587\u7ffb\u8bd1 \u2500\u2500\n\n'
 
@@ -33,6 +33,7 @@ const msgTexts = new Map() // message_id -> accumulated assistant text
 const msgChains = new Map() // message_id -> serialization promise
 const doneByDisplay = new Set() // message texts MessageDisplay already translated
 const turnOwned = new Set() // final-answer texts turn.complete is translating
+let geminiLogged = false
 
 /* ---------------------------- translation ---------------------------- */
 
@@ -191,6 +192,13 @@ async function geminiKey($) {
     const key = await $.env.get('GEMINI_API_KEY')
     if (key && key.trim()) return key.trim()
   } catch {}
+  try {
+    const home = await $.env.get('HOME')
+    if (home) {
+      const key = await $.fs.read(home + '/.config/zh-bridge/gemini.key')
+      if (key && key.trim()) return key.trim()
+    }
+  } catch {}
   return ''
 }
 
@@ -264,6 +272,10 @@ async function geminiChunk($, key, model, q, from, to) {
   }
   if (!outputLooksRight(out, to)) {
     throw new Error('gemini output still looks like the source language')
+  }
+  if (!geminiLogged) {
+    geminiLogged = true
+    try { $.ui.log('using Gemini ' + model + ' for translation') } catch {}
   }
   return out
 }

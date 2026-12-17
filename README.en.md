@@ -25,9 +25,10 @@ Chinese text never reaches Anthropic:
 - Default: the public Google Translate web endpoint
   (`translate.googleapis.com`, no API key) via `curl`, honouring
   `https_proxy` / `http_proxy`.
-- Optional: if `GEMINI_API_KEY` is set when `claude` starts, the Gemini API is
-  used first (default model `gemini-flash-latest`, override with
-  `ZH_BRIDGE_GEMINI_MODEL`), falling back to Google Translate on failure.
+- Optional: if `GEMINI_API_KEY` is set when `claude` starts (or the key sits in
+  `~/.config/zh-bridge/gemini.key`), the Gemini API is used first (default
+  model `gemini-flash-lite-latest`, override with `ZH_BRIDGE_GEMINI_MODEL`),
+  falling back to Google Translate on failure.
 
 Input is translated to English before it is sent; the Chinese translation of an
 answer is only drawn on screen (display-only, never written to the model's
