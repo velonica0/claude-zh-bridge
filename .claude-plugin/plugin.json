@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "zh-bridge",
+  "version": "0.1.0",
+  "description": "Bridge Chinese typing/reading with English model interaction: Chinese prompts are translated to English before Claude sees them, and each English answer gets a Chinese translation shown beneath it.",
+  "author": {
+    "name": "velonica0",
+    "email": "like@mail.nankai.edu.cn"
+  },
+  "license": "MIT",
+  "network": {
+    "hosts": ["translate.googleapis.com"]
+  }
+}

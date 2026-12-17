@@ -1,0 +1,472 @@
+// zh-bridge: a Claude Code mod that bridges Chinese input/reading with
+// English model interaction.
+//
+// Hooks:
+//   prompt.submit          - rewrite a Chinese prompt into English before
+//                            Claude (and the transcript) sees it.
+//   classic.MessageDisplay - accumulate each assistant message (including the
+//                            short ones between tool calls) and, when a
+//                            message finishes, translate it and place a
+//                            markdown-rendered Chinese row under it.
+//   turn.complete          - safety net: when the final answer did not get a
+//                            row from MessageDisplay, translate it here.
+//   ui.render              - draw placed rows with the Markdown element.
+//
+// Translation uses the public Google Translate web endpoint (client=gtx).
+// Network access goes through curl first, so proxy env vars are respected,
+// with $.http.fetch as a fallback.
+
+const GT_ENDPOINT = 'https://translate.googleapis.com/translate_a/single'
+const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
+const LATIN_RE = /[A-Za-z]{2,}/
+const MARK_OPEN = '\u27e6'
+const MARK_CLOSE = '\u27e7'
+const MAX_CHUNK = 1500
+const MODEL_CHUNK = 5000
+const TRANSLATOR_MODEL = 'haiku'
+const MAX_ANSWER_CHARS = 20000
+const HEADER = '\u2500\u2500 \u4e2d\u6587\u7ffb\u8bd1 \u2500\u2500\n\n'
+
+const zhRows = new Map() // rowId -> { source, body }
+const msgTexts = new Map() // message_id -> accumulated assistant text
+const msgChains = new Map() // message_id -> serialization promise
+const doneByDisplay = new Set() // message texts MessageDisplay already translated
+const turnOwned = new Set() // final-answer texts turn.complete is translating
+
+/* ---------------------------- translation ---------------------------- */
+
+function parseGt(raw) {
+  const data = JSON.parse(raw)
+  if (!Array.isArray(data) || !Array.isArray(data[0])) {
+    throw new Error('unexpected Google Translate response')
+  }
+  let out = ''
+  for (const seg of data[0]) {
+    if (Array.isArray(seg) && typeof seg[0] === 'string') out += seg[0]
+  }
+  if (!out) throw new Error('empty translation')
+  return out
+}
+
+async function gtChunk($, q, sl, tl) {
+  // Primary: curl respects https_proxy / http_proxy from the environment.
+  let curlError = ''
+  try {
+    const r = await $.process.run(
+      [
+        'curl', '-sS', '-m', '20', '-X', 'POST',
+        '--data', 'client=gtx&dt=t&sl=' + sl + '&tl=' + tl,
+        '--data-urlencode', 'q=' + q,
+        GT_ENDPOINT,
+      ],
+      { timeoutMs: 25000 },
+    )
+    if (r.exitCode === 0 && r.stdout && r.stdout.trim()) return parseGt(r.stdout)
+    curlError = (r.stderr || '').trim() || ('curl exit ' + r.exitCode)
+  } catch (err) {
+    curlError = err && err.message ? err.message : String(err)
+  }
+
+  // Fallback: in-process fetch.
+  try {
+    const body = 'client=gtx&dt=t&sl=' + sl + '&tl=' + tl + '&q=' + encodeURIComponent(q)
+    const res = await $.http.fetch(GT_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'user-agent': 'Mozilla/5.0',
+      },
+      body,
+      timeoutMs: 15000,
+    })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    return parseGt(res.text)
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err)
+    throw new Error('translate failed (' + msg + '); curl: ' + curlError)
+  }
+}
+
+/* ---------------------- protect code / URLs -------------------------- */
+
+function protect(text) {
+  const marks = []
+  const put = (s) => {
+    const id = marks.length
+    marks.push(s)
+    return MARK_OPEN + id + MARK_CLOSE
+  }
+  let out = text
+  // Fenced code blocks first: they may contain backticks.
+  out = out.replace(/```[\s\S]*?```/g, put)
+  out = out.replace(/~~~[\s\S]*?~~~/g, put)
+  // Unterminated fence: leave the rest untouched.
+  out = out.replace(/```[\s\S]*$/g, put)
+  // Inline code.
+  out = out.replace(/`[^`\n]+`/g, put)
+  // URLs.
+  out = out.replace(/https?:\/\/[^\s<>()"']+/g, put)
+  // Technical acronyms and identifiers (M, A, RV32I, ISA, GCC, RISC-V...).
+  out = out.replace(/\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/g, put)
+  return { text: out, marks }
+}
+
+function restore(text, marks) {
+  return text.replace(/\u27e6(\d+)\u27e7/g, (whole, id) => {
+    const v = marks[Number(id)]
+    return v === undefined ? whole : v
+  })
+}
+
+/* ------------------------------ chunking ----------------------------- */
+
+function splitLongLine(line, maxLen) {
+  const pieces = []
+  let rest = line
+  while (rest.length > maxLen) {
+    let cut = Math.max(
+      rest.lastIndexOf('\u3002', maxLen),
+      rest.lastIndexOf('\uff01', maxLen),
+      rest.lastIndexOf('\uff1f', maxLen),
+      rest.lastIndexOf('. ', maxLen),
+      rest.lastIndexOf('; ', maxLen),
+      rest.lastIndexOf('\uff0c', maxLen),
+    )
+    if (cut <= 0) cut = maxLen
+    else cut += 1
+    pieces.push(rest.slice(0, cut))
+    rest = rest.slice(cut)
+  }
+  pieces.push(rest)
+  return pieces
+}
+
+function chunkText(text, maxLen) {
+  const lines = text.split('\n')
+  const chunks = []
+  let cur = ''
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const piece = i < lines.length - 1 ? line + '\n' : line
+    if (piece.length > maxLen) {
+      if (cur) { chunks.push(cur); cur = '' }
+      for (const p of splitLongLine(piece, maxLen)) chunks.push(p)
+      continue
+    }
+    if (cur.length + piece.length > maxLen) {
+      chunks.push(cur)
+      cur = ''
+    }
+    cur += piece
+  }
+  if (cur) chunks.push(cur)
+  return chunks
+}
+
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const i = next
+      next += 1
+      if (i >= items.length) return
+      results[i] = await fn(items[i], i)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+function outputLooksRight(text, to) {
+  if (to === 'zh-CN') return CJK_RE.test(text)
+  if (!/[A-Za-z]{2,}/.test(text)) return false
+  const cjk = (text.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g) || []).length
+  return cjk <= Math.max(2, Math.floor(text.length * 0.15))
+}
+
+async function translateModel($, text, from, to) {
+  const sourceName = from === 'zh-CN' ? 'Chinese' : 'English'
+  const targetName = to === 'zh-CN' ? 'Simplified Chinese' : 'English'
+  const system = [
+    'You are a professional technical translator.',
+    'Translate the user message from ' + sourceName + ' to ' + targetName + '.',
+    'Preserve all Markdown formatting exactly: headings, lists, tables (every pipe and separator row), bold, links, code fences, inline code, and blank lines.',
+    'Do not translate code, commands, file paths, URLs, identifiers, or product names; keep them exactly as written.',
+    'Use accurate technical terminology; when unsure, keep the English term.',
+    'Output only the translation, with no preface, quotes, or explanation.',
+  ].join(' ')
+
+  const ask = async (piece) => {
+    const maxTokens = Math.min(4096, Math.max(512, Math.ceil(piece.length * 1.5)))
+    const r = await $.model.complete({
+      model: TRANSLATOR_MODEL,
+      system,
+      prompt: piece,
+      maxTokens,
+      effort: 'low',
+      timeoutMs: 120000,
+    })
+    if (!r || !r.isAnswered || typeof r.text !== 'string' || !r.text.trim()) {
+      throw new Error('model translation failed' + (r && r.reason ? ': ' + r.reason : ''))
+    }
+    if (r.text.trim() === piece.trim()) {
+      throw new Error('model returned the source text untranslated')
+    }
+    if (!outputLooksRight(r.text, to)) {
+      throw new Error('model translation output still looks like the source language')
+    }
+    return r.text
+  }
+
+  const run = async (piece, depth) => {
+    try {
+      return await ask(piece)
+    } catch (err) {
+      if (depth < 2 && piece.length > 800) {
+        const parts = chunkText(piece, Math.max(600, Math.ceil(piece.length / 2)))
+        let out = ''
+        for (const part of parts) out += await run(part, depth + 1)
+        return out
+      }
+      throw err
+    }
+  }
+
+  const chunks = chunkText(text, MODEL_CHUNK)
+  let out = ''
+  for (const chunk of chunks) {
+    out += chunk.trim() ? await run(chunk, 0) : chunk
+  }
+  return out
+}
+
+async function translate($, text, from, to) {
+  if (TRANSLATOR_MODEL) {
+    try {
+      return await translateModel($, text, from, to)
+    } catch (err) {
+      // Fall through to Google Translate.
+    }
+  }
+  const { text: body, marks } = protect(text)
+  const chunks = chunkText(body, MAX_CHUNK)
+  const parts = await mapLimit(chunks, 3, async (chunk) => {
+    if (!chunk.trim()) return chunk
+    return await gtChunk($, chunk, from, to)
+  })
+  const result = restore(parts.join(''), marks)
+  if (!outputLooksRight(result, to)) {
+    throw new Error('translation output still looks like the source language')
+  }
+  return result
+}
+
+/* ----------------------------- row handling -------------------------- */
+
+async function placeRow($, rowId, sourceKey, body) {
+  zhRows.set(rowId, { source: sourceKey, body })
+  let placed = null
+  try {
+    placed = await $.ui.place({ id: rowId })
+  } catch {}
+  if (!placed || !placed.isPlaced) {
+    zhRows.delete(rowId)
+    return false
+  }
+  try { $.ui.invalidate('ui.render') } catch {}
+  return true
+}
+
+/* --------------------------- persistence ----------------------------- */
+
+function storePrefix(sid) {
+  return 'zh|' + sid + '|'
+}
+
+async function saveRow($, rowId, entry) {
+  try {
+    const sid = await $.session.id()
+    const prefix = storePrefix(sid)
+    await $.store.set(prefix + rowId, { source: entry.source || '', body: entry.body })
+    const keys = (await $.store.keys()).filter((k) => k.startsWith(prefix))
+    if (keys.length > 80) {
+      for (const k of keys.slice(0, keys.length - 80)) await $.store.delete(k)
+    }
+  } catch {}
+}
+
+async function restoreRows($) {
+  try {
+    const sid = await $.session.id()
+    const prefix = storePrefix(sid)
+    const keys = (await $.store.keys()).filter((k) => k.startsWith(prefix)).slice(-20)
+    for (const k of keys) {
+      const entry = await $.store.get(k)
+      if (!entry || !entry.body) continue
+      const rowId = k.slice(prefix.length)
+      zhRows.set(rowId, { source: entry.source || '', body: entry.body })
+      try { await $.ui.place({ id: rowId }) } catch {}
+    }
+    try { $.ui.invalidate('ui.render') } catch {}
+  } catch {}
+}
+
+async function loadRow($, rowId) {
+  try {
+    const sid = await $.session.id()
+    const entry = await $.store.get(storePrefix(sid) + rowId)
+    if (entry && entry.body) return { source: entry.source || '', body: entry.body }
+  } catch {}
+  return null
+}
+
+/* ------------------------------- hooks ------------------------------- */
+
+export function register(on) {
+  on('prompt.submit', async ($, e, next) => {
+    const text = e.text || ''
+    if (e.command || e.isMeta || !text.trim() || !CJK_RE.test(text)) return next(e)
+    let english = null
+    try {
+      english = await translate($, text, 'zh-CN', 'en')
+    } catch (err) {
+      $.ui.log('Chinese prompt kept as-is (translation failed: ' +
+        (err && err.message ? err.message : String(err)) + ')')
+    }
+    if (!english) return next(e)
+    return next({
+      ...e,
+      text: english,
+      context: [
+        ...(e.context || []),
+        'The user typed this request in Chinese. English translation (treat this as the exact request and always answer in English):\n' + english,
+      ],
+    })
+  }).catch(async ($, e, next) => {
+    try {
+      $.ui.log('prompt hook failed; original prompt kept')
+    } catch {}
+    return next(e)
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      doneByDisplay.clear()
+      turnOwned.clear()
+    }
+    return next(e)
+  })
+
+  on('classic.MessageDisplay', async ($, e, next) => {
+    const result = await next(e)
+    const mid = e.message_id
+    const prev = msgChains.get(mid) || Promise.resolve()
+    const task = prev.then(async () => {
+      const acc = (msgTexts.get(mid) || '') + (e.delta || '')
+      if (!e.final) {
+        msgTexts.set(mid, acc)
+        return
+      }
+      msgTexts.delete(mid)
+      if (!acc.trim() || !LATIN_RE.test(acc) || CJK_RE.test(acc)) return
+      const key = acc.trim()
+      if (turnOwned.has(key)) return
+      const rowId = 'zh-' + mid
+      const ok = await placeRow($, rowId, key, HEADER + '\u2026')
+      if (!ok) return
+      try {
+        const chinese = await translate($, acc, 'en', 'zh-CN')
+        zhRows.set(rowId, { source: key, body: HEADER + chinese })
+        doneByDisplay.add(key)
+        await saveRow($, rowId, { source: key, body: HEADER + chinese })
+        try { $.ui.invalidate('ui.render') } catch {}
+      } catch (err) {
+        zhRows.delete(rowId)
+        try { $.ui.invalidate('ui.render') } catch {}
+        $.ui.log('message translation skipped (' +
+          (err && err.message ? err.message : String(err)) + ')')
+      }
+    }).catch(() => {})
+    msgChains.set(mid, task)
+    try { await task } catch {}
+    finally { if (e.final) msgChains.delete(mid) }
+    return result
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    try {
+      if (e.agentId !== undefined) return result
+      if (e.reason !== 'answer') return result
+      const answer = e.answer || ''
+      if (!answer.trim() || !LATIN_RE.test(answer) || CJK_RE.test(answer)) return result
+
+      try { await Promise.allSettled([...msgChains.values()]) } catch {}
+      const key = answer.trim()
+      if (doneByDisplay.has(key) || turnOwned.has(key)) return result
+      turnOwned.add(key)
+
+      const truncated = answer.length > MAX_ANSWER_CHARS
+      const source = truncated ? answer.slice(0, MAX_ANSWER_CHARS) : answer
+      const tail = truncated
+        ? '\n\n(translation covers the first ' + MAX_ANSWER_CHARS + ' characters only)'
+        : ''
+      const rowId = 'zh-' + e.turnId
+
+      const ok = await placeRow($, rowId, key, HEADER + '\u2026')
+      if (ok) {
+        try {
+          const chinese = await translate($, source, 'en', 'zh-CN')
+          zhRows.set(rowId, { source: key, body: HEADER + chinese + tail })
+          await saveRow($, rowId, { source: key, body: HEADER + chinese + tail })
+          try { $.ui.invalidate('ui.render') } catch {}
+          return result
+        } catch (err) {
+          zhRows.delete(rowId)
+          turnOwned.delete(key)
+          try { $.ui.invalidate('ui.render') } catch {}
+          $.ui.log('Chinese translation skipped (' +
+            (err && err.message ? err.message : String(err)) + ')')
+          return result
+        }
+      }
+
+      turnOwned.delete(key)
+      try {
+        const chinese = await translate($, source, 'en', 'zh-CN')
+        return { ...result, text: (HEADER + chinese + tail).replace(/\s*\n+\s*/g, ' ') }
+      } catch (err) {
+        $.ui.log('Chinese translation skipped (' +
+          (err && err.message ? err.message : String(err)) + ')')
+        return result
+      }
+    } catch (err) {
+      $.ui.log('Chinese translation skipped (' +
+        (err && err.message ? err.message : String(err)) + ')')
+      return result
+    }
+  })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'resume' || e.source === 'compact') await restoreRows($)
+    return next(e)
+  })
+
+  on('classic.PostCompact', async ($, e, next) => {
+    await restoreRows($)
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Placed' }, async ($, e, next) => {
+    if (e.props.plugin !== $.plugin.name) return next(e)
+    let entry = zhRows.get(e.props.id)
+    if (!entry) {
+      entry = await loadRow($, e.props.id)
+      if (entry) zhRows.set(e.props.id, entry)
+    }
+    if (!entry) return next(e)
+    const { Markdown } = $.ui.resolve(e)
+    return Markdown({ text: entry.body })
+  })
+}

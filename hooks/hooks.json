@@ -1,0 +1,4 @@
+{
+  "description": "zh-bridge hooks module: translate Chinese prompts to English and English answers to Chinese",
+  "modules": ["./register.js"]
+}
