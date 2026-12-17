@@ -14,6 +14,9 @@ Chinese.
   normally above it. Tables, headings, lists and code blocks keep their
   structure. The row is display-only: the transcript and the model's context
   keep the English original.
+- **AskUserQuestion**: the question and its option labels are translated above
+  the dialog as a compact Chinese block. The dialog itself and the answer you
+  pick stay in English, so nothing Chinese enters the model's context.
 - If the terminal cannot draw placed rows, the final answer falls back to a
   single-line Chinese note beneath it.
 
@@ -90,6 +93,9 @@ the mod loads and are gitignored.
   are re-placed (the 20 most recent rows).
 - The Chinese row appears in the interactive terminal. In `claude -p` the model
   still receives English prompts, but the row is not drawn.
+- At the end of each turn a dim line reports which translator was used, for
+  example `translation: Gemini gemini-flash-lite-latest` or
+  `translation: Google Translate (<reason>)`.
 - Open verbose view (`ctrl+o`) to read the transcript with the original English.
 
 ## License

@@ -6,6 +6,7 @@
 
 - **输入**：中文提示在到达 Claude（和 transcript）之前先被翻译成英文，模型只会看到英文。
 - **输出**：每条 assistant 消息下方都会放一行 Markdown 渲染的中文译文——包括工具调用之间的简短进度说明，不只是最终回答。英文消息照常显示在上方。表格、标题、列表、代码块保持原有结构。译文行仅用于显示：transcript 和模型上下文仍保留英文原文。
+- **AskUserQuestion**：问题和选项标签会在对话框上方以紧凑的中文块显示。对话框本身和你选择的答案仍保持英文，因此中文不会进入模型上下文。
 - 如果终端无法绘制 placed rows，最终回答会退回到回答下方的一行中文提示。
 
 ## 翻译方式
@@ -60,6 +61,7 @@ hooks/register.js            mod 实现：prompt.submit、MessageDisplay、turn.
 - 如果输入提示无法翻译，它会被丢弃（不发送），保证中文不会到达模型；同时显示一行 `zh-bridge:` 提示。
 - 翻译结果按会话持久化在插件的 `$.store` 中，所以 placed rows 在 `/reload-plugins` 后仍存在。压缩或 `--resume` 后会重新放置（最近 20 条）。
 - 中文译文行只在交互式终端显示。在 `claude -p` 中模型仍收到英文提示，但不会绘制译文行。
+- 每轮结束时有一行暗色诊断，报告本轮用的是哪个翻译器，例如 `translation: Gemini gemini-flash-lite-latest` 或 `translation: Google Translate (<原因>)`。
 - 用 `ctrl+o` 打开详细视图可查看带英文原文的 transcript。
 
 ## 许可证

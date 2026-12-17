@@ -33,8 +33,65 @@ const msgTexts = new Map() // message_id -> accumulated assistant text
 const msgChains = new Map() // message_id -> serialization promise
 const doneByDisplay = new Set() // message texts MessageDisplay already translated
 const turnOwned = new Set() // final-answer texts turn.complete is translating
-let geminiLogged = false
-let fallbackLogged = false
+let diag = { gemini: false, google: false, model: '', reasons: [] }
+
+function flushDiag($) {
+  if (!diag.gemini && !diag.google) return
+  let msg = 'translation: '
+  if (diag.gemini && !diag.google) {
+    msg += 'Gemini' + (diag.model ? ' ' + diag.model : '')
+  } else if (!diag.gemini && diag.google) {
+    msg += 'Google Translate'
+  } else {
+    msg += 'Gemini' + (diag.model ? ' ' + diag.model : '') + ' + Google fallback'
+  }
+  if (diag.reasons.length) {
+    const reason = String(diag.reasons[0]).replace(/\s+/g, ' ').slice(0, 100)
+    msg += ' (' + reason + ')'
+  }
+  try { $.ui.log(msg) } catch {}
+  diag = { gemini: false, google: false, model: '', reasons: [] }
+}
+
+const askCache = new Map()
+
+function askPromptText(questions) {
+  const lines = []
+  for (const q of questions) {
+    if (!q || typeof q !== 'object') continue
+    const header = typeof q.header === 'string' ? q.header.trim() : ''
+    const question = typeof q.question === 'string' ? q.question.trim() : ''
+    if (header || question) lines.push((header ? header + ': ' : '') + question)
+    const opts = Array.isArray(q.options) ? q.options : []
+    opts.forEach((o, i) => {
+      if (!o || typeof o !== 'object') return
+      const label = typeof o.label === 'string' ? o.label.trim() : ''
+      if (label) lines.push((i + 1) + '. ' + label)
+    })
+    lines.push('')
+  }
+  return lines.join('\n').trim()
+}
+
+function compactAskLines(text) {
+  const lines = text.split('\n').map((s) => s.trim()).filter(Boolean)
+  const out = []
+  let rows = 0
+  for (const line of lines) {
+    const r = Math.max(1, Math.ceil(line.length / 40))
+    if (out.length >= 8 || rows + r > 11) {
+      const remain = 11 - rows
+      if (remain > 0 && out.length < 8) {
+        const room = remain * 40
+        if (room > 0) out.push(line.slice(0, Math.max(10, room - 1)) + '\u2026')
+      }
+      break
+    }
+    out.push(line)
+    rows += r
+  }
+  return out
+}
 
 /* ---------------------------- translation ---------------------------- */
 
@@ -280,10 +337,6 @@ async function geminiChunk($, key, model, q, from, to) {
   if (!outputLooksRight(out, to)) {
     throw new Error('gemini output still looks like the source language')
   }
-  if (!geminiLogged) {
-    geminiLogged = true
-    try { $.ui.log('using Gemini ' + model + ' for translation') } catch {}
-  }
   return out
 }
 
@@ -318,6 +371,8 @@ async function translateWithGemini($, text, from, to) {
     }
     parts.push(await geminiChunkRetry($, key, model, chunk, from, to))
   }
+  diag.gemini = true
+  diag.model = model
   return parts.join('')
 }
 
@@ -326,14 +381,9 @@ async function translate($, text, from, to) {
     const viaGemini = await translateWithGemini($, text, from, to)
     if (viaGemini) return viaGemini
   } catch (err) {
-    if (!fallbackLogged) {
-      fallbackLogged = true
-      try {
-        $.ui.log('Gemini translation failed (' +
-          (err && err.message ? err.message : String(err)) + '); using Google Translate')
-      } catch {}
-    }
+    diag.reasons.push(err && err.message ? err.message : String(err))
   }
+  diag.google = true
   const { text: body, marks } = protect(text)
   const chunks = chunkText(body, MAX_CHUNK)
   const parts = await mapLimit(chunks, 3, async (chunk) => {
@@ -342,7 +392,9 @@ async function translate($, text, from, to) {
   })
   const result = restore(parts.join(''), marks)
   if (!outputLooksRight(result, to)) {
-    throw new Error('translation output still looks like the source language')
+    const err = new Error('translation output still looks like the source language')
+    diag.reasons.push(err.message)
+    throw err
   }
   return result
 }
@@ -533,6 +585,11 @@ export function register(on) {
       $.ui.log('Chinese translation skipped (' +
         (err && err.message ? err.message : String(err)) + ')')
       return result
+    } finally {
+      if (e.agentId === undefined) {
+        try { await Promise.allSettled([...msgChains.values()]) } catch {}
+        flushDiag($)
+      }
     }
   })
 
@@ -544,6 +601,37 @@ export function register(on) {
   on('classic.PostCompact', async ($, e, next) => {
     await restoreRows($)
     return next(e)
+  })
+
+  on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
+    const theirs = await next(e)
+    try {
+      const questions = Array.isArray(e.props && e.props.questions) ? e.props.questions : []
+      const english = askPromptText(questions)
+      if (!english) return theirs
+      let pending = askCache.get(english)
+      if (!pending) {
+        pending = translate($, english, 'en', 'zh-CN')
+        askCache.set(english, pending)
+        pending.catch(() => askCache.delete(english))
+        if (askCache.size > 50) askCache.delete(askCache.keys().next().value)
+      }
+      const chinese = await pending
+      if (!chinese || !chinese.trim()) return theirs
+      const lines = compactAskLines(chinese)
+      if (lines.length === 0) return theirs
+      const { Box, Text } = $.ui.resolve(e)
+      return Box({
+        flexDirection: 'column',
+        children: [
+          Text({ dimColor: true, children: ['中文翻译'] }),
+          ...lines.map((line) => Text({ children: [line] })),
+          theirs,
+        ],
+      })
+    } catch (err) {
+      return theirs
+    }
   })
 
   on('ui.render', { component: 'Placed' }, async ($, e, next) => {
