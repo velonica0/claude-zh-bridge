@@ -31,9 +31,9 @@ Chinese text never reaches Anthropic:
 - Optional: if `GEMINI_API_KEY` is set when `claude` starts (or the key sits in
   `~/.config/zh-bridge/gemini.key`), the Gemini API is used first (default
   model `gemini-flash-lite-latest`, override with `ZH_BRIDGE_GEMINI_MODEL` or
-  `~/.config/zh-bridge/gemini.model`). On a quota error it tries
-  `gemini-3.1-flash-lite` (separate per-model quota) before falling back to
-  Google Translate.
+  `~/.config/zh-bridge/gemini.model`). On a quota error it tries other
+  Flash/Flash-Lite models in turn (separate per-model free quotas), then falls
+  back to Google Translate.
 
 Input is translated to English before it is sent; the Chinese translation of an
 answer is only drawn on screen (display-only, never written to the model's

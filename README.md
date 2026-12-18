@@ -14,7 +14,7 @@
 翻译只由 Google 服务完成，不会调用任何 Claude 模型，所以中文永远不会到达 Anthropic：
 
 - 默认：公共 Google Translate 网页接口（`translate.googleapis.com`，无需 API key），通过 `curl` 访问，遵循 `https_proxy` / `http_proxy`。
-- 可选：启动 `claude` 时若设置了 `GEMINI_API_KEY`（或密钥放在 `~/.config/zh-bridge/gemini.key`），会优先使用 Gemini API（默认模型 `gemini-flash-lite-latest`，可用 `ZH_BRIDGE_GEMINI_MODEL` 或 `~/.config/zh-bridge/gemini.model` 覆盖）；遇到配额错误会先尝试 `gemini-3.1-flash-lite`（独立配额），再回退 Google Translate。
+- 可选：启动 `claude` 时若设置了 `GEMINI_API_KEY`（或密钥放在 `~/.config/zh-bridge/gemini.key`），会优先使用 Gemini API（默认模型 `gemini-flash-lite-latest`，可用 `ZH_BRIDGE_GEMINI_MODEL` 或 `~/.config/zh-bridge/gemini.model` 覆盖）；遇到配额错误会依次尝试其他 Flash/Flash-Lite 模型（各自独立的免费配额），最后才回退 Google Translate。
 
 输入在发送前先翻译成英文；回答的中文译文只绘制在屏幕上（仅用于显示，不会写入模型上下文）。如果输入无法翻译，prompt 会被丢弃而不是发送。
 

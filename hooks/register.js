@@ -385,7 +385,14 @@ async function geminiChunkRetry($, key, models, q, from, to) {
 async function geminiModels($) {
   const primary = await geminiModel($)
   const list = [primary]
-  for (const m of ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest']) {
+  for (const m of [
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3-flash-preview',
+    'gemini-3.7-flash',
+    'gemini-flash-latest',
+    'gemini-3.8-flash',
+  ]) {
     if (!list.includes(m)) list.push(m)
   }
   return list
