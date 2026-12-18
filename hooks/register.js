@@ -506,6 +506,7 @@ export function register(on) {
         name: 'zh-btw',
         description: 'Ask a side question in Chinese; shows a Chinese answer without adding it to the conversation',
         argumentHint: '<question>',
+        immediate: true,
       })
     } catch {}
     return next(e)
