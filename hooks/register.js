@@ -275,6 +275,13 @@ async function geminiModel($) {
     const m = await $.env.get('ZH_BRIDGE_GEMINI_MODEL')
     if (m && m.trim()) return m.trim()
   } catch {}
+  try {
+    const home = await $.env.get('HOME')
+    if (home) {
+      const m = await $.fs.read(home + '/.config/zh-bridge/gemini.model')
+      if (m && m.trim()) return m.trim().split('\n')[0].trim()
+    }
+  } catch {}
   return GEMINI_MODEL_DEFAULT
 }
 
@@ -347,31 +354,47 @@ async function geminiChunk($, key, model, q, from, to) {
   if (!outputLooksRight(out, to)) {
     throw new Error('gemini output still looks like the source language')
   }
+  diag.gemini = true
+  diag.model = model
   return out
 }
 
-async function geminiChunkRetry($, key, model, q, from, to) {
+async function geminiChunkRetry($, key, models, q, from, to) {
   let lastErr
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return await geminiChunk($, key, model, q, from, to)
-    } catch (err) {
-      lastErr = err
-      const rate = err && (err.code === 429 || /429|RESOURCE_EXHAUSTED|rate limit/i.test(err.message || ''))
-      if (attempt === 0 && rate) {
-        try { await $.clock.sleep(3000) } catch {}
-        continue
+  for (let mi = 0; mi < models.length; mi++) {
+    const model = models[mi]
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await geminiChunk($, key, model, q, from, to)
+      } catch (err) {
+        lastErr = err
+        const msg = err && err.message ? err.message : String(err)
+        const quota = err && (err.code === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(msg))
+        const daily = /per day|daily|RPD/i.test(msg)
+        if (quota && !daily && attempt === 0) {
+          try { await $.clock.sleep(3000) } catch {}
+          continue
+        }
+        break
       }
-      throw err
     }
   }
   throw lastErr
 }
 
+async function geminiModels($) {
+  const primary = await geminiModel($)
+  const list = [primary]
+  for (const m of ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest']) {
+    if (!list.includes(m)) list.push(m)
+  }
+  return list
+}
+
 async function translateWithGemini($, text, from, to) {
   const key = await geminiKey($)
   if (!key) return null
-  const model = await geminiModel($)
+  const models = await geminiModels($)
   const chunks = chunkText(text, GEMINI_CHUNK)
   const parts = []
   for (const chunk of chunks) {
@@ -379,10 +402,8 @@ async function translateWithGemini($, text, from, to) {
       parts.push(chunk)
       continue
     }
-    parts.push(await geminiChunkRetry($, key, model, chunk, from, to))
+    parts.push(await geminiChunkRetry($, key, models, chunk, from, to))
   }
-  diag.gemini = true
-  diag.model = model
   return parts.join('')
 }
 
