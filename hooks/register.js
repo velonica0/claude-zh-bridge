@@ -255,6 +255,12 @@ function outputLooksRight(text, to) {
   return !/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(text)
 }
 
+function mostlyChinese(text) {
+  const cjk = (text.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g) || []).length
+  const latin = (text.match(/[A-Za-z]/g) || []).length
+  return cjk > 0 && cjk > latin
+}
+
 async function geminiKey($) {
   try {
     const key = await $.env.get('GEMINI_API_KEY')
@@ -574,7 +580,7 @@ export function register(on) {
       }
     }
     let chinese = result.text
-    if (!CJK_RE.test(result.text)) {
+    if (!mostlyChinese(result.text)) {
       try { chinese = await translate($, result.text, 'en', 'zh-CN') } catch {}
     }
     try { flushDiag($) } catch {}
@@ -600,7 +606,7 @@ export function register(on) {
         return
       }
       msgTexts.delete(mid)
-      if (!acc.trim() || !LATIN_RE.test(acc) || CJK_RE.test(acc)) return
+      if (!acc.trim() || !LATIN_RE.test(acc) || mostlyChinese(acc)) return
       const key = acc.trim()
       if (turnOwned.has(key)) return
       const rowId = 'zh-' + mid
@@ -631,7 +637,7 @@ export function register(on) {
       if (e.agentId !== undefined) return result
       if (e.reason !== 'answer') return result
       const answer = e.answer || ''
-      if (!answer.trim() || !LATIN_RE.test(answer) || CJK_RE.test(answer)) return result
+      if (!answer.trim() || !LATIN_RE.test(answer) || mostlyChinese(answer)) return result
 
       try { await Promise.allSettled([...msgChains.values()]) } catch {}
       const key = answer.trim()
