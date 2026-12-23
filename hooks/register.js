@@ -504,6 +504,44 @@ async function loadRow($, rowId) {
 
 /* ------------------------------- hooks ------------------------------- */
 
+const btwState = { draft: '', question: '', answer: '', error: '', busy: false }
+
+async function askBtw($, question) {
+  const q = String(question || '').trim()
+  if (!q) return ''
+  btwState.question = q
+  btwState.answer = ''
+  btwState.error = ''
+  btwState.busy = true
+  try { $.ui.invalidate('ui.render') } catch {}
+  try {
+    let english = q
+    if (CJK_RE.test(q)) {
+      english = await translate($, q, 'zh-CN', 'en')
+    }
+    const result = await $.model.fork({
+      prompt: 'This is a side question from the user. Answer briefly and directly; you have no tools.\n\n' + english,
+    })
+    if (!result || !result.isAnswered || !result.text || !result.text.trim()) {
+      throw new Error('side question gave no answer' + (result && result.reason ? ': ' + result.reason : ''))
+    }
+    let chinese = result.text
+    if (!mostlyChinese(result.text)) {
+      try { chinese = await translate($, result.text, 'en', 'zh-CN') } catch {}
+    }
+    btwState.answer = chinese
+    return chinese
+  } catch (err) {
+    btwState.error = err && err.message ? err.message : String(err)
+    diag.reasons.push(btwState.error)
+    throw err
+  } finally {
+    btwState.busy = false
+    try { flushDiag($) } catch {}
+    try { $.ui.invalidate('ui.render') } catch {}
+  }
+}
+
 export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     const text = e.text || ''
@@ -548,43 +586,38 @@ export function register(on) {
 
   on('command.run', { command: 'zh-btw' }, async ($, e, next) => {
     const question = (e.args || '').trim()
+    let placed = false
+    try {
+      const opened = await $.ui.open({ id: 'zh-btw', title: 'zh-btw', focus: true })
+      placed = !!(opened && opened.isPlaced)
+    } catch {}
+    if (!placed) {
+      try {
+        const panes = await $.ui.panes()
+        placed = panes.some((p) => p.id === 'zh-btw' && p.isPlaced !== false)
+      } catch {}
+    }
+    if (placed) {
+      btwState.draft = ''
+      try { $.ui.invalidate('ui.render') } catch {}
+      if (question) {
+        try { await askBtw($, question) } catch {}
+      }
+      return {}
+    }
+    // No surface can show a pane: fall back to a display-only transcript line.
     if (!question) {
       return { text: '用法：/zh-btw <问题>', isTextDisplayOnly: true }
     }
-    let english = question
-    if (CJK_RE.test(question)) {
-      try {
-        english = await translate($, question, 'zh-CN', 'en')
-      } catch (err) {
-        return {
-          text: '翻译问题失败，未发送：' + (err && err.message ? err.message : String(err)),
-          isTextDisplayOnly: true,
-        }
-      }
-    }
-    let result
     try {
-      result = await $.model.fork({
-        prompt: 'This is a side question from the user. Answer briefly and directly; you have no tools.\n\n' + english,
-      })
+      const chinese = await askBtw($, question)
+      return { text: '── 中文侧问 ──\n' + chinese, isTextDisplayOnly: true }
     } catch (err) {
       return {
         text: '侧问失败：' + (err && err.message ? err.message : String(err)),
         isTextDisplayOnly: true,
       }
     }
-    if (!result || !result.isAnswered || !result.text || !result.text.trim()) {
-      return {
-        text: '侧问没有回答：' + (result && result.reason ? result.reason : 'unknown'),
-        isTextDisplayOnly: true,
-      }
-    }
-    let chinese = result.text
-    if (!mostlyChinese(result.text)) {
-      try { chinese = await translate($, result.text, 'en', 'zh-CN') } catch {}
-    }
-    try { flushDiag($) } catch {}
-    return { text: '── 中文侧问 ──\n' + chinese, isTextDisplayOnly: true }
   })
 
   on('turn.start', async ($, e, next) => {
@@ -698,6 +731,44 @@ export function register(on) {
   on('classic.PostCompact', async ($, e, next) => {
     await restoreRows($)
     return next(e)
+  })
+
+  on('ui.render', { component: 'Pane' }, async ($, e, next) => {
+    if (e.requestId !== 'zh-btw') return next(e)
+    const { Box, Text, Input } = $.ui.resolve(e)
+    const redraw = () => $.ui.invalidate('ui.render')
+    const children = [
+      Text({ dimColor: true, children: ['中文侧问 · 不写入对话'] }),
+      Input({
+        key: 'zh-btw-input',
+        label: '问',
+        placeholder: '用中文提问，回车发送',
+        value: btwState.draft,
+        submitLabel: 'ask',
+        autoFocus: true,
+        onInput: (v) => { btwState.draft = v },
+        onSubmit: async (value) => {
+          const q = String(value || '').trim()
+          btwState.draft = ''
+          if (!q) { try { redraw() } catch {}; return }
+          try { redraw() } catch {}
+          try { await askBtw($, q) } catch {}
+          redraw()
+        },
+      }),
+    ]
+    if (btwState.question) children.push(Text({ children: ['问：' + btwState.question] }))
+    if (btwState.busy) {
+      children.push(Text({ dimColor: true, children: ['思考中…'] }))
+    } else if (btwState.error) {
+      children.push(Text({ children: ['失败：' + btwState.error] }))
+    } else if (btwState.answer) {
+      children.push(Text({ children: ['答：'] }))
+      for (const line of btwState.answer.split('\n').slice(0, 20)) {
+        children.push(Text({ children: [line] }))
+      }
+    }
+    return Box({ flexDirection: 'column', children })
   })
 
   on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {

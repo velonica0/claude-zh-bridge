@@ -98,9 +98,12 @@ the mod loads and are gitignored.
 - The Chinese row appears in the interactive terminal. In `claude -p` the model
   still receives English prompts, but the row is not drawn.
 - The built-in `/btw` side-question overlay is engine-internal and not
-  hookable by mods. The plugin registers `/zh-btw <question>` instead: it
-  translates the question to English, asks the model with the current
-  conversation context, and shows only a Chinese (display-only) answer.
+  hookable by mods. The plugin registers `/zh-btw` instead: it opens its own
+  right-side pane with a Chinese input box (like `/btw`). The question is
+  translated to English, the model is asked with the current conversation
+  context, and the Chinese answer is shown only in that pane (display-only,
+  never in the model's context). You can also run `/zh-btw <question>`
+  directly.
 - At the end of each turn a dim line reports which translator was used, for
   example `translation: Gemini gemini-flash-lite-latest` or
   `translation: Google Translate (<reason>)`.
