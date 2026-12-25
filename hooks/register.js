@@ -504,12 +504,14 @@ async function loadRow($, rowId) {
 
 /* ------------------------------- hooks ------------------------------- */
 
-const btwState = { draft: '', question: '', answer: '', error: '', busy: false }
+const btwState = { draft: '', question: '', englishQuestion: '', englishAnswer: '', answer: '', error: '', busy: false }
 
 async function askBtw($, question) {
   const q = String(question || '').trim()
   if (!q) return ''
   btwState.question = q
+  btwState.englishQuestion = ''
+  btwState.englishAnswer = ''
   btwState.answer = ''
   btwState.error = ''
   btwState.busy = true
@@ -519,12 +521,15 @@ async function askBtw($, question) {
     if (CJK_RE.test(q)) {
       english = await translate($, q, 'zh-CN', 'en')
     }
+    btwState.englishQuestion = english
+    try { $.ui.invalidate('ui.render') } catch {}
     const result = await $.model.fork({
       prompt: 'This is a side question from the user. Answer briefly and directly; you have no tools.\n\n' + english,
     })
     if (!result || !result.isAnswered || !result.text || !result.text.trim()) {
       throw new Error('side question gave no answer' + (result && result.reason ? ': ' + result.reason : ''))
     }
+    btwState.englishAnswer = result.text
     let chinese = result.text
     if (!mostlyChinese(result.text)) {
       try { chinese = await translate($, result.text, 'en', 'zh-CN') } catch {}
@@ -758,11 +763,20 @@ export function register(on) {
       }),
     ]
     if (btwState.question) children.push(Text({ children: ['问：' + btwState.question] }))
+    if (btwState.englishQuestion && btwState.englishQuestion !== btwState.question) {
+      children.push(Text({ children: ['问 (EN)：' + btwState.englishQuestion] }))
+    }
     if (btwState.busy) {
       children.push(Text({ dimColor: true, children: ['思考中…'] }))
     } else if (btwState.error) {
       children.push(Text({ children: ['失败：' + btwState.error] }))
     } else if (btwState.answer) {
+      if (btwState.englishAnswer && btwState.englishAnswer !== btwState.answer) {
+        children.push(Text({ children: ['答 (EN)：'] }))
+        for (const line of btwState.englishAnswer.split('\n').slice(0, 20)) {
+          children.push(Text({ children: [line] }))
+        }
+      }
       children.push(Text({ children: ['答：'] }))
       for (const line of btwState.answer.split('\n').slice(0, 20)) {
         children.push(Text({ children: [line] }))

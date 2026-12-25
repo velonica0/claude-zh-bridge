@@ -101,9 +101,9 @@ the mod loads and are gitignored.
   hookable by mods. The plugin registers `/zh-btw` instead: it opens its own
   right-side pane with a Chinese input box (like `/btw`). The question is
   translated to English, the model is asked with the current conversation
-  context, and the Chinese answer is shown only in that pane (display-only,
-  never in the model's context). You can also run `/zh-btw <question>`
-  directly.
+  context, and the pane shows both the English exchange sent to the model and
+  its Chinese translation (display-only, never in the model's context). You
+  can also run `/zh-btw <question>` directly.
 - At the end of each turn a dim line reports which translator was used, for
   example `translation: Gemini gemini-flash-lite-latest` or
   `translation: Google Translate (<reason>)`.
